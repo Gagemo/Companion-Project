@@ -1,7 +1,7 @@
 # ========================================================================
 # COMPANION PROJECT - BLOCK-ADJUSTED RCBD REANALYSIS
 # Sites fixed; blocks nested in sites; plots are experimental units.
-# Plant/plug observations are nested within plots for secondary analyses.
+# Plug observations are nested within plots for secondary analyses.
 # Logit GLMMs, beta-binomial seed fill, DHARMa diagnostics and sensitivity.
 # DO NOT cite results until this script is executed on the final Excel data,
 # model fits/convergence checked, and model-specific outputs inspected.
@@ -119,7 +119,7 @@ save_plot <- function(filename, plot, width = 8, height = 6, dpi = 300) {
 }
 
 write_table <- function(x, filename) {
-  readr::write_csv(x, file.path(tables_dir, filename), na = "")
+  readr::write_excel_csv(x, file.path(tables_dir, filename), na = "")
 }
 
 format_p <- function(p) {
@@ -129,10 +129,18 @@ format_p <- function(p) {
   paste0("p = ", formatC(p, format = "f", digits = 3))
 }
 
+format_p_cell <- function(p) {
+  vapply(p, function(val) {
+    if (is.na(val)) return("NA")
+    if (val < 0.001) return("<0.001")
+    if (val < 0.01) return(formatC(val, format = "f", digits = 4))
+    formatC(val, format = "f", digits = 3)
+  }, character(1))
+}
+
 # Build compact significance-letter displays from Tukey-adjusted pairwise
-# comparisons. This avoids requiring multcompView and works for the three
-# treatment levels used in this experiment. Treatments sharing a letter are
-# not significantly different at alpha = 0.05.
+# comparisons. Treatments sharing a letter are not significantly different
+# at alpha = 0.05.
 make_cld_three <- function(pair_obj, emm_obj,
                            treatment_levels = c("N", "F", "P"),
                            alpha = 0.05) {
@@ -295,8 +303,8 @@ dat <- raw |>
     survived = 1L - mortality,
     set_seed = produced_seed,
     positive_weight_g = weight_g,
-    # Structural zero only when the plant did not produce seed. If a plant is
-    # recorded as producing seed but its weight is missing, retain NA rather
+    # Structural zero only when the plug did not produce seed. If a plug is
+    # recorded as producing seed but its seed mass is missing, retain NA rather
     # than incorrectly converting the missing measurement to 0 g.
     yield_g = case_when(
       produced_seed == 0 ~ 0,
@@ -309,10 +317,10 @@ unique_plants <- dat |> distinct(site, plot, plant) |> nrow()
 
 validation <- tibble(
   check = c(
-    "Total plant records", "Unique plant IDs", "Sites", "Plots",
-    "Treatments", "Plants per plot", "Mortality coded 0/1",
-    "Produced seed coded 0/1", "Dead plants did not produce seed",
-    "Non-seed producers lack weights", "Seed producers missing weights"
+    "Total plug records", "Unique plug IDs", "Sites", "Plots",
+    "Treatments", "Plugs per plot", "Mortality coded 0/1",
+    "Produced seed coded 0/1", "Dead plugs did not produce seed",
+    "Non-seed producers lack seed mass", "Seed producers missing seed mass"
   ),
   result = as.character(c(
     nrow(dat), unique_plants, n_distinct(dat$site), n_distinct(dat$plot_id),
@@ -340,15 +348,12 @@ write_table(data_issues, "00_data_issues.csv")
 if (nrow(data_issues) > 0) {
   warning(
     "Data consistency issues detected. Review output/tables/00_data_issues.csv. ",
-    "Plots containing a seed-producing plant with missing seed weight are ",
-    "excluded from the primary seed-yield model until the missing weight is resolved."
+    "Plots containing a seed-producing plug with missing seed mass are ",
+    "excluded from the primary seed-mass model until the missing mass is resolved."
   )
 }
 
 # ---- STRICT RANDOMIZED COMPLETE BLOCK VALIDATION ----
-# There must be six blocks per site, each with exactly one N, F and P plot,
-# and exactly 10 planting-position records per plot. Plot IDs can repeat
-# between sites but NEVER across blocks within a site.
 design_check <- dat |>
   distinct(site, block, site_block, plot, plot_id, treatment) |>
   count(site, block, treatment, name = "n_plots") |>
@@ -508,10 +513,6 @@ plot_summary <- plot_dat |>
 write_table(plot_summary, "04_plot_level_summary_statistics.csv")
 
 # ---- COMMON STATISTICAL FUNCTIONS ----
-# Nested models are compared with identical random-effects terms, data and
-# likelihood family. LRT p-values are asymptotic and should be read alongside
-# DHARMa diagnostics, convergence checks and sensitivity analyses.
-
 save_lrt <- function(reduced, full, filename) {
   res <- anova(reduced, full)
   print(res)
@@ -526,9 +527,6 @@ model_fit_status <- function(fit, label) {
          AIC = AIC(fit), logLik = as.numeric(logLik(fit)))
 }
 
-# Pearson dispersion on the initial fixed-effect GLMs detects extra-binomial
-# variance before accounting for plot clustering. This is *not* a goodness-
-# of-fit test of the fitted GLMM, for which DHARMa is used separately.
 initial_binomial_dispersion <- function(response) {
   f <- reformulate(c("treatment * site", "site:block"), response = response)
   g <- glm(f, data = dat, family = binomial(link = "logit"))
@@ -540,8 +538,6 @@ initial_binomial_dispersion <- function(response) {
          approximate_upper_tail_p = pchisq(chisq, df, lower.tail = FALSE))
 }
 
-# DHARMa simulation-based residual assessment of *fitted* mixed models.
-# A small p-value indicates potential model inadequacy, not proof thereof.
 run_dharma <- function(fit, label, nsim = 1000L) {
   placeholder <- function(reason) {
     warning("DHARMa diagnostics incomplete for ", label, ": ", reason,
@@ -578,10 +574,54 @@ run_dharma <- function(fit, label, nsim = 1000L) {
 
 # Hierarchical random effects: site_block (six blocks in each site),
 # and plot_id (36 experimental plots), with 10 plug outcomes per plot.
-# A block variance near zero is a boundary estimate; do not suppress warnings.
 rcbd_random <- "(1 | site_block) + (1 | plot_id)"
 
-# ---- MORTALITY (PLUG LEVEL) ----
+# ---- 1. PRIMARY SEED-MASS MODEL (FIXED-BLOCK RCBD, PLOT AS UNIT) ----
+weight_model_dat <- plot_dat |> filter(weight_complete, !is.na(total_weight_g))
+if (nrow(weight_model_dat) != 36L) {
+  stop("Primary model must include all 36 plots; missing seed mass must be resolved.")
+}
+weight_model_site_only <- lm(log1p(total_weight_g) ~ site + site:block,
+                             data = weight_model_dat)
+weight_model_additive <- lm(log1p(total_weight_g) ~ treatment + site + site:block,
+                            data = weight_model_dat)
+weight_model_interaction <- lm(log1p(total_weight_g) ~ treatment * site + site:block,
+                               data = weight_model_dat)
+
+weight_treatment_test <- anova(weight_model_site_only, weight_model_additive)
+weight_interaction_test <- anova(weight_model_additive, weight_model_interaction)
+weight_anova <- anova(weight_model_interaction)
+print(weight_treatment_test)
+print(weight_interaction_test)
+print(weight_anova)
+write_table(as.data.frame(weight_treatment_test), "15c_weight_overall_treatment_test.csv")
+write_table(as.data.frame(weight_interaction_test), "15a_weight_interaction_test.csv")
+write_table(as.data.frame(weight_anova), "15b_weight_anova.csv")
+
+weight_emm_site <- emmeans(weight_model_interaction, ~ treatment | site, type = "link")
+weight_pairs_site <- pairs(weight_emm_site, adjust = "tukey")
+weight_emm_overall <- emmeans(weight_model_additive, ~ treatment, type = "link")
+weight_pairs_overall <- pairs(weight_emm_overall, adjust = "tukey")
+write_table(as.data.frame(confint(weight_emm_site)), "15_weight_emmeans_by_site_log_scale.csv")
+write_table(as.data.frame(weight_pairs_site), "16_weight_pairwise_by_site.csv")
+write_table(as.data.frame(confint(weight_emm_overall)), "17_weight_emmeans_overall_log_scale.csv")
+write_table(as.data.frame(weight_pairs_overall), "18_weight_pairwise_overall.csv")
+write_table(broom::tidy(weight_model_interaction), "19_weight_model_coefficients.csv")
+
+weight_diag_file <- file.path(figures_dir, "Supplement_Weight_Model_Diagnostics.png")
+grDevices::png(weight_diag_file, width = 2000, height = 1600, res = 250)
+tryCatch({
+  par(mfrow = c(2, 2))
+  plot(weight_model_interaction)
+}, finally = grDevices::dev.off())
+message("DIAGNOSTIC FIGURE SAVED: ", weight_diag_file)
+weight_shapiro <- shapiro.test(residuals(weight_model_interaction))
+weight_diagnostics <- tibble(test = "Shapiro-Wilk residual normality",
+                             statistic = unname(weight_shapiro$statistic),
+                             p_value = weight_shapiro$p.value)
+write_table(weight_diagnostics, "20_weight_model_diagnostics.csv")
+
+# ---- 2. MORTALITY (PLUG LEVEL) ----
 mortality_model_site_only <- glmmTMB(
   mortality ~ site + (1 | site_block) + (1 | plot_id),
   family = binomial(link = "logit"), data = dat)
@@ -597,15 +637,16 @@ mortality_treatment_test <- save_lrt(mortality_model_site_only, mortality_model_
 mortality_interaction_test <- save_lrt(mortality_model_additive, mortality_model_interaction,
                                        "05a_mortality_interaction_test.csv")
 mortality_emm_site <- emmeans(mortality_model_interaction, ~ treatment | site, type = "response")
-mortality_pairs_site <- pairs(mortality_emm_site, adjust = "tukey")
+mortality_emm_site_link <- emmeans(mortality_model_interaction, ~ treatment | site, type = "link")
+mortality_pairs_site <- pairs(mortality_emm_site_link, adjust = "tukey")
 mortality_emm_overall <- emmeans(mortality_model_additive, ~ treatment, type = "response")
-mortality_pairs_overall <- pairs(mortality_emm_overall, adjust = "tukey")
-write_table(as.data.frame(mortality_emm_site), "05_mortality_emmeans_by_site.csv")
+mortality_pairs_overall <- pairs(emmeans(mortality_model_additive, ~ treatment, type = "link"), adjust = "tukey")
+write_table(as.data.frame(confint(mortality_emm_site)), "05_mortality_emmeans_by_site.csv")
 write_table(as.data.frame(mortality_pairs_site), "06_mortality_pairwise_by_site.csv")
-write_table(as.data.frame(mortality_emm_overall), "07_mortality_emmeans_overall.csv")
+write_table(as.data.frame(confint(mortality_emm_overall)), "07_mortality_emmeans_overall.csv")
 write_table(as.data.frame(mortality_pairs_overall), "08_mortality_pairwise_overall.csv")
 
-# ---- SEED-PRODUCTION SUCCESS (PLUG LEVEL; DISTINCT FROM MORTALITY) ----
+# ---- 3. SEED-PRODUCTION SUCCESS (PLUG LEVEL; DISTINCT FROM MORTALITY) ----
 produced_seed_model_site_only <- glmmTMB(
   produced_seed ~ site + (1 | site_block) + (1 | plot_id),
   family = binomial(link = "logit"), data = dat)
@@ -615,6 +656,7 @@ produced_seed_model_additive <- glmmTMB(
 produced_seed_model_interaction <- glmmTMB(
   produced_seed ~ treatment * site + (1 | site_block) + (1 | plot_id),
   family = binomial(link = "logit"), data = dat)
+
 produced_seed_treatment_test <- save_lrt(produced_seed_model_site_only,
                                          produced_seed_model_additive,
                                          "09e_produced_seed_overall_treatment_test.csv")
@@ -623,16 +665,19 @@ produced_seed_interaction_test <- save_lrt(produced_seed_model_additive,
                                            "09f_produced_seed_interaction_test.csv")
 produced_seed_emm_site <- emmeans(produced_seed_model_interaction, ~ treatment | site,
                                   type = "response")
-produced_seed_pairs_site <- pairs(produced_seed_emm_site, adjust = "tukey")
+produced_seed_emm_site_link <- emmeans(produced_seed_model_interaction, ~ treatment | site,
+                                       type = "link")
+produced_seed_pairs_site <- pairs(produced_seed_emm_site_link, adjust = "tukey")
 produced_seed_emm_overall <- emmeans(produced_seed_model_additive, ~ treatment,
                                      type = "response")
-produced_seed_pairs_overall <- pairs(produced_seed_emm_overall, adjust = "tukey")
-write_table(as.data.frame(produced_seed_emm_site), "09a_produced_seed_emmeans_by_site.csv")
+produced_seed_pairs_overall <- pairs(emmeans(produced_seed_model_additive, ~ treatment, type = "link"),
+                                     adjust = "tukey")
+write_table(as.data.frame(confint(produced_seed_emm_site)), "09a_produced_seed_emmeans_by_site.csv")
 write_table(as.data.frame(produced_seed_pairs_site), "09b_produced_seed_pairwise_by_site.csv")
-write_table(as.data.frame(produced_seed_emm_overall), "09c_produced_seed_emmeans_overall.csv")
+write_table(as.data.frame(confint(produced_seed_emm_overall)), "09c_produced_seed_emmeans_overall.csv")
 write_table(as.data.frame(produced_seed_pairs_overall), "09d_produced_seed_pairwise_overall.csv")
 
-# ---- FILLED-SEED PROPORTION (ONLY PLUGS THAT PRODUCED SEED) ----
+# ---- 4. FILLED-SEED PROPORTION (ONLY PLUGS THAT PRODUCED SEED) ----
 seed_dat <- dat |>
   filter(produced_seed == 1L, !is.na(filled), !is.na(empty), filled + empty > 0) |>
   droplevels()
@@ -640,23 +685,33 @@ if (!nrow(seed_dat)) stop("No eligible seed-fill observations available.")
 if (any(seed_dat$filled < 0 | seed_dat$empty < 0)) {
   stop("Filled and empty seed counts must be nonnegative.")
 }
+
+quality_model_site_only <- glmmTMB(
+  cbind(filled, empty) ~ site + (1 | site_block) + (1 | plot_id),
+  family = betabinomial(link = "logit"), data = seed_dat)
 quality_model_additive <- glmmTMB(
   cbind(filled, empty) ~ treatment + site + (1 | site_block) + (1 | plot_id),
   family = betabinomial(link = "logit"), data = seed_dat)
 quality_model_interaction <- glmmTMB(
   cbind(filled, empty) ~ treatment * site + (1 | site_block) + (1 | plot_id),
   family = betabinomial(link = "logit"), data = seed_dat)
+
+quality_treatment_test <- save_lrt(quality_model_site_only, quality_model_additive,
+                                   "10b_filled_seed_overall_treatment_test.csv")
 quality_interaction_test <- save_lrt(quality_model_additive, quality_model_interaction,
                                      "10a_filled_seed_interaction_test.csv")
 quality_emm_site <- emmeans(quality_model_interaction, ~ treatment | site,
                             type = "response")
-quality_pairs_site <- pairs(quality_emm_site, adjust = "tukey")
+quality_emm_site_link <- emmeans(quality_model_interaction, ~ treatment | site,
+                                 type = "link")
+quality_pairs_site <- pairs(quality_emm_site_link, adjust = "tukey")
 quality_emm_overall <- emmeans(quality_model_additive, ~ treatment,
                                type = "response")
-quality_pairs_overall <- pairs(quality_emm_overall, adjust = "tukey")
-write_table(as.data.frame(quality_emm_site), "10_filled_seed_emmeans_by_site.csv")
+quality_pairs_overall <- pairs(emmeans(quality_model_additive, ~ treatment, type = "link"),
+                               adjust = "tukey")
+write_table(as.data.frame(confint(quality_emm_site)), "10_filled_seed_emmeans_by_site.csv")
 write_table(as.data.frame(quality_pairs_site), "11_filled_seed_pairwise_by_site.csv")
-write_table(as.data.frame(quality_emm_overall), "12_filled_seed_emmeans_overall.csv")
+write_table(as.data.frame(confint(quality_emm_overall)), "12_filled_seed_emmeans_overall.csv")
 write_table(as.data.frame(quality_pairs_overall), "13_filled_seed_pairwise_overall.csv")
 
 # ---- MODEL DIAGNOSTICS, DISPERSION, AND FIT STATUS ----
@@ -675,6 +730,7 @@ secondary_model_status <- bind_rows(
   model_fit_status(produced_seed_model_site_only, "produced_seed_site_only"),
   model_fit_status(produced_seed_model_additive, "produced_seed_additive"),
   model_fit_status(produced_seed_model_interaction, "produced_seed_interaction"),
+  model_fit_status(quality_model_site_only, "filled_seed_site_only"),
   model_fit_status(quality_model_additive, "filled_seed_additive"),
   model_fit_status(quality_model_interaction, "filled_seed_interaction"))
 write_table(secondary_model_status, "09_model_fit_status.csv")
@@ -693,10 +749,6 @@ if (!all(secondary_model_status$converged & secondary_model_status$positive_defi
 }
 
 # ---- BETA-BINOMIAL SENSITIVITY ANALYSIS FOR BINARY OUTCOMES ----
-# Plot-aggregated successes/trials with *fixed* blocks nested in site offers a
-# contrast to the random-block, plot-random-intercept binomial GLMM.
-# Fixed-block beta-binomial models cannot be interpreted as exact matches
-# to the main binomial models, but can flag fragile likelihood-ratio p-values.
 fit_betabinomial_sensitivity <- function(success, failure, label) {
   response <- paste0("cbind(", success, ", ", failure, ")")
   formula_add <- as.formula(paste(response, "~ treatment + site + site:block"))
@@ -722,45 +774,6 @@ mortality_sensitivity <- fit_betabinomial_sensitivity("n_mortality", "n_alive", 
 produced_seed_sensitivity <- fit_betabinomial_sensitivity("n_seed_producers", "n_no_seed",
                                                           "seed_production")
 
-# ---- PRIMARY SEED-MASS MODEL (FIXED-BLOCK RCBD, PLOT AS UNIT) ----
-# Distinguish true zeros (non-producing plugs) from missing weights.
-weight_model_dat <- plot_dat |> filter(weight_complete, !is.na(total_weight_g))
-if (nrow(weight_model_dat) != 36L) {
-  stop("Primary model must include all 36 plots; missing yield must be resolved.")
-}
-weight_model_additive <- lm(log1p(total_weight_g) ~ treatment + site + site:block,
-                            data = weight_model_dat)
-weight_model_interaction <- lm(log1p(total_weight_g) ~ treatment * site + site:block,
-                               data = weight_model_dat)
-weight_interaction_test <- anova(weight_model_additive, weight_model_interaction)
-weight_anova <- anova(weight_model_interaction)
-print(weight_interaction_test)
-print(weight_anova)
-write_table(as.data.frame(weight_interaction_test), "15a_weight_interaction_test.csv")
-write_table(as.data.frame(weight_anova), "15b_weight_anova.csv")
-weight_emm_site <- emmeans(weight_model_interaction, ~ treatment | site)
-weight_pairs_site <- pairs(weight_emm_site, adjust = "tukey")
-weight_emm_overall <- emmeans(weight_model_additive, ~ treatment)
-weight_pairs_overall <- pairs(weight_emm_overall, adjust = "tukey")
-write_table(as.data.frame(weight_emm_site), "15_weight_emmeans_by_site_log_scale.csv")
-write_table(as.data.frame(weight_pairs_site), "16_weight_pairwise_by_site.csv")
-write_table(as.data.frame(weight_emm_overall), "17_weight_emmeans_overall_log_scale.csv")
-write_table(as.data.frame(weight_pairs_overall), "18_weight_pairwise_overall.csv")
-write_table(broom::tidy(weight_model_interaction), "19_weight_model_coefficients.csv")
-
-weight_diag_file <- file.path(figures_dir, "Supplement_Weight_Model_Diagnostics.png")
-grDevices::png(weight_diag_file, width = 2000, height = 1600, res = 250)
-tryCatch({
-  par(mfrow = c(2, 2))
-  plot(weight_model_interaction)
-}, finally = grDevices::dev.off())
-message("DIAGNOSTIC FIGURE SAVED: ", weight_diag_file)
-weight_shapiro <- shapiro.test(residuals(weight_model_interaction))
-weight_diagnostics <- tibble(test = "Shapiro-Wilk residual normality",
-                             statistic = unname(weight_shapiro$statistic),
-                             p_value = weight_shapiro$p.value)
-write_table(weight_diagnostics, "20_weight_model_diagnostics.csv")
-
 # ---- CONDITIONAL SEED MASS AMONG SEED-PRODUCING PLUGS ----
 positive_dat <- dat |>
   filter(produced_seed == 1L, !is.na(weight_g), weight_g > 0) |>
@@ -774,9 +787,9 @@ positive_weight_model_interaction <- glmmTMB(
 positive_weight_interaction_test <- save_lrt(
   positive_weight_model_additive, positive_weight_model_interaction,
   "21a_positive_weight_interaction_test.csv")
-positive_weight_emm <- emmeans(positive_weight_model_interaction, ~ treatment | site)
+positive_weight_emm <- emmeans(positive_weight_model_interaction, ~ treatment | site, type = "link")
 positive_weight_pairs <- pairs(positive_weight_emm, adjust = "tukey")
-write_table(as.data.frame(positive_weight_emm), "21_positive_weight_emmeans.csv")
+write_table(as.data.frame(confint(positive_weight_emm)), "21_positive_weight_emmeans.csv")
 write_table(as.data.frame(positive_weight_pairs), "22_positive_weight_pairwise.csv")
 positive_weight_diagnostics <- run_dharma(positive_weight_model_interaction,
                                           "positive_seed_mass")
@@ -788,9 +801,90 @@ if (!all(positive_weight_fit_status$converged & positive_weight_fit_status$posit
   warning("Conditional positive-mass model needs fit review.")
 }
 
-# ---- SIGNIFICANCE LETTERS & SHARED FIGURE STYLING ----
-# Letters are based on Tukey-adjusted within-site pairwise comparisons.
-# Treatments sharing a letter are not significantly different (alpha = 0.05).
+# Sensitivity comparison: simpler fixed-block linear model without (1 | plot_id)
+# to document robustness given near-zero plot random-effect variance.
+positive_weight_simple_additive <- lm(
+  log(weight_g) ~ treatment + site + site:block,
+  data = positive_dat
+)
+positive_weight_simple_interaction <- lm(
+  log(weight_g) ~ treatment * site + site:block,
+  data = positive_dat
+)
+positive_weight_simple_interaction_test <- anova(
+  positive_weight_simple_additive,
+  positive_weight_simple_interaction
+)
+positive_weight_simple_emm <- emmeans(
+  positive_weight_simple_interaction,
+  ~ treatment | site,
+  type = "link"
+)
+positive_weight_simple_pairs <- pairs(positive_weight_simple_emm, adjust = "tukey")
+
+plot_re_var <- as.numeric(VarCorr(positive_weight_model_interaction)$cond$plot_id)[1]
+plot_re_sd <- sqrt(plot_re_var)
+
+positive_weight_sensitivity_summary <- tibble(
+  model = c(
+    "Mixed model: glmmTMB with (1 | plot_id)",
+    "Simpler fixed-block LM without (1 | plot_id)"
+  ),
+  n_producing_plugs = c(nrow(positive_dat), nrow(positive_dat)),
+  plot_random_variance = c(plot_re_var, 0),
+  plot_random_sd = c(plot_re_sd, 0),
+  interaction_test_type = c("Likelihood-ratio test (chi-sq)", "F-test"),
+  df_num = c(
+    as.numeric(positive_weight_interaction_test$`Chi Df`[2]),
+    as.numeric(positive_weight_simple_interaction_test$Df[2])
+  ),
+  df_den = c(
+    NA_real_,
+    as.numeric(positive_weight_simple_interaction_test$Res.Df[2])
+  ),
+  interaction_statistic = c(
+    as.numeric(positive_weight_interaction_test$Chisq[2]),
+    as.numeric(positive_weight_simple_interaction_test$F[2])
+  ),
+  interaction_p_value = c(
+    as.numeric(positive_weight_interaction_test$`Pr(>Chisq)`[2]),
+    as.numeric(positive_weight_simple_interaction_test$`Pr(>F)`[2])
+  ),
+  aic_interaction = c(
+    AIC(positive_weight_model_interaction),
+    AIC(positive_weight_simple_interaction)
+  ),
+  loglik_interaction = c(
+    as.numeric(logLik(positive_weight_model_interaction)),
+    as.numeric(logLik(positive_weight_simple_interaction))
+  )
+)
+
+positive_weight_sensitivity_contrasts <- bind_rows(
+  as.data.frame(positive_weight_pairs) |>
+    transmute(
+      model = "Mixed model: glmmTMB with (1 | plot_id)",
+      site = as.character(site),
+      contrast = as.character(contrast),
+      estimate = as.numeric(estimate),
+      SE = as.numeric(SE),
+      p_value_tukey = as.numeric(p.value)
+    ),
+  as.data.frame(positive_weight_simple_pairs) |>
+    transmute(
+      model = "Simpler fixed-block LM without (1 | plot_id)",
+      site = as.character(site),
+      contrast = as.character(contrast),
+      estimate = as.numeric(estimate),
+      SE = as.numeric(SE),
+      p_value_tukey = as.numeric(p.value)
+    )
+)
+
+write_table(positive_weight_sensitivity_summary, "22b_positive_weight_random_effect_sensitivity.csv")
+write_table(positive_weight_sensitivity_contrasts, "22c_positive_weight_sensitivity_contrasts.csv")
+
+# ---- SIGNIFICANCE LETTERS FOR FIGURES & TABLES ----
 weight_letters <- make_cld_three(weight_pairs_site, weight_emm_site)
 mortality_letters <- make_cld_three(mortality_pairs_site, mortality_emm_site)
 produced_seed_letters <- make_cld_three(produced_seed_pairs_site, produced_seed_emm_site)
@@ -802,6 +896,329 @@ write_table(mortality_letters, "26_mortality_significance_letters.csv")
 write_table(produced_seed_letters, "26b_produced_seed_significance_letters.csv")
 write_table(quality_letters, "27_filled_seed_significance_letters.csv")
 write_table(positive_weight_letters, "28_positive_weight_significance_letters.csv")
+
+# ========================================================================
+# SUPPLEMENTAL TABLES (PUBLICATION & EXACT VERSIONS)
+# ========================================================================
+
+extract_lcl <- function(dat_df) {
+  col <- intersect(c("lower.CL", "asymp.LCL", "LCL", "conf.low"), names(dat_df))[1]
+  if (is.null(col) || length(col) == 0L || is.na(col)) {
+    col <- grep("lcl|lower", names(dat_df), ignore.case = TRUE, value = TRUE)[1]
+  }
+  if (is.null(col) || length(col) == 0L || is.na(col)) {
+    stop("Could not find lower 95% CI column in summary output. Available columns: ",
+         paste(names(dat_df), collapse = ", "))
+  }
+  as.numeric(dat_df[[col]])
+}
+
+extract_ucl <- function(dat_df) {
+  col <- intersect(c("upper.CL", "asymp.UCL", "UCL", "conf.high"), names(dat_df))[1]
+  if (is.null(col) || length(col) == 0L || is.na(col)) {
+    col <- grep("ucl|upper", names(dat_df), ignore.case = TRUE, value = TRUE)[1]
+  }
+  if (is.null(col) || length(col) == 0L || is.na(col)) {
+    stop("Could not find upper 95% CI column in summary output. Available columns: ",
+         paste(names(dat_df), collapse = ", "))
+  }
+  as.numeric(dat_df[[col]])
+}
+
+# ---- TABLE S1: Model-estimated marginal means, 95% CIs, and Tukey groups ----
+build_s1_linear <- function(emm_link_obj, letters_df, outcome_label) {
+  emm_df <- as.data.frame(confint(emm_link_obj, level = 0.95))
+  tibble(
+    outcome = outcome_label,
+    model_family = "Linear model (log1p)",
+    site = factor(emm_df$site, levels = c("Panhandle", "Peninsula")),
+    treatment = factor(emm_df$treatment, levels = c("N", "F", "P")),
+    fitted_scale = "log1p(g plot^-1)",
+    fitted_estimate = as.numeric(emm_df$emmean),
+    fitted_se = as.numeric(emm_df$SE),
+    df = if ("df" %in% names(emm_df)) as.numeric(emm_df$df) else NA_real_,
+    fitted_lower_95ci = extract_lcl(emm_df),
+    fitted_upper_95ci = extract_ucl(emm_df),
+    response_scale = "g plot^-1 (expm1 back-transformed)",
+    response_estimate = expm1(fitted_estimate),
+    response_lower_95ci = pmax(expm1(fitted_lower_95ci), 0),
+    response_upper_95ci = expm1(fitted_upper_95ci)
+  ) |>
+    left_join(letters_df |> select(site, treatment, tukey_group = significance_group),
+              by = c("site", "treatment"))
+}
+
+build_s1_logistic <- function(emm_resp_obj, emm_link_obj, letters_df, outcome_label, family_label) {
+  dfr <- as.data.frame(confint(emm_resp_obj, level = 0.95))
+  dfl <- as.data.frame(confint(emm_link_obj, level = 0.95))
+  tibble(
+    outcome = outcome_label,
+    model_family = family_label,
+    site = factor(dfr$site, levels = c("Panhandle", "Peninsula")),
+    treatment = factor(dfr$treatment, levels = c("N", "F", "P")),
+    fitted_scale = "logit (log-odds)",
+    fitted_estimate = as.numeric(dfl$emmean),
+    fitted_se = as.numeric(dfl$SE),
+    df = if ("df" %in% names(dfl)) as.numeric(dfl$df) else NA_real_,
+    fitted_lower_95ci = extract_lcl(dfl),
+    fitted_upper_95ci = extract_ucl(dfl),
+    response_scale = "probability",
+    response_estimate = as.numeric(dfr$prob),
+    response_lower_95ci = extract_lcl(dfr),
+    response_upper_95ci = extract_ucl(dfr)
+  ) |>
+    left_join(letters_df |> select(site, treatment, tukey_group = significance_group),
+              by = c("site", "treatment"))
+}
+
+table_s1_exact <- bind_rows(
+  build_s1_linear(weight_emm_site, weight_letters, "Total harvested seed mass (g plot^-1)"),
+  build_s1_logistic(mortality_emm_site, mortality_emm_site_link, mortality_letters,
+                    "Plug mortality (%)", "Binomial GLMM (logit)"),
+  build_s1_logistic(produced_seed_emm_site, produced_seed_emm_site_link, produced_seed_letters,
+                    "Seed-production success (%)", "Binomial GLMM (logit)"),
+  build_s1_logistic(quality_emm_site, quality_emm_site_link, quality_letters,
+                    "Filled-seed proportion (%)", "Beta-binomial GLMM (logit)")
+) |>
+  arrange(
+    factor(outcome, levels = c(
+      "Total harvested seed mass (g plot^-1)",
+      "Plug mortality (%)",
+      "Seed-production success (%)",
+      "Filled-seed proportion (%)"
+    )),
+    site,
+    treatment
+  )
+
+table_s1_pub <- table_s1_exact |>
+  mutate(
+    is_seed_mass = grepl("seed mass", outcome, ignore.case = TRUE),
+    Estimated_Mean = if_else(
+      is_seed_mass,
+      formatC(response_estimate, format = "f", digits = 2),
+      paste0(formatC(response_estimate * 100, format = "f", digits = 1), "%")
+    ),
+    CI_95 = if_else(
+      is_seed_mass,
+      paste0(
+        formatC(response_lower_95ci, format = "f", digits = 2), "–",
+        formatC(response_upper_95ci, format = "f", digits = 2)
+      ),
+      paste0(
+        formatC(response_lower_95ci * 100, format = "f", digits = 1), "%–",
+        formatC(response_upper_95ci * 100, format = "f", digits = 1), "%"
+      )
+    ),
+    Estimate_with_95CI_and_Group = paste0(Estimated_Mean, " (", CI_95, ") ", tukey_group)
+  ) |>
+  select(
+    Outcome = outcome,
+    Site = site,
+    Treatment = treatment,
+    Estimated_Mean,
+    CI_95,
+    Tukey_Group = tukey_group,
+    Estimate_with_95CI_and_Group
+  )
+
+write_table(table_s1_exact, "Table_S1_Exact_EMMs_95CI.csv")
+write_table(table_s1_pub, "Table_S1_Publication.csv")
+
+# ---- TABLE S2: Tukey-adjusted pairwise contrasts within site ----
+build_s2_contrasts <- function(pairs_link_obj, outcome_label, is_logistic = TRUE,
+                               fitted_scale_label = NULL) {
+  contr_df <- as.data.frame(summary(pairs_link_obj, infer = c(TRUE, TRUE)))
+  stat_col <- intersect(c("t.ratio", "z.ratio"), names(contr_df))[1]
+  stat_type <- if (!is.na(stat_col) && stat_col == "t.ratio") "t" else "z"
+  est <- as.numeric(contr_df$estimate)
+  lcl <- extract_lcl(contr_df)
+  ucl <- extract_ucl(contr_df)
+  scale_str <- if (!is.null(fitted_scale_label)) {
+    fitted_scale_label
+  } else if (is_logistic) {
+    "logit (log-odds)"
+  } else {
+    "log1p(g plot^-1)"
+  }
+  
+  tibble(
+    outcome = outcome_label,
+    site = factor(contr_df$site, levels = c("Panhandle", "Peninsula")),
+    contrast = as.character(contr_df$contrast),
+    fitted_scale = scale_str,
+    fitted_contrast_estimate = est,
+    fitted_se = as.numeric(contr_df$SE),
+    df = if ("df" %in% names(contr_df)) as.numeric(contr_df$df) else NA_real_,
+    fitted_lower_95ci = lcl,
+    fitted_upper_95ci = ucl,
+    odds_ratio = if (is_logistic) exp(est) else NA_real_,
+    or_lower_95ci = if (is_logistic) exp(lcl) else NA_real_,
+    or_upper_95ci = if (is_logistic) exp(ucl) else NA_real_,
+    test_statistic_type = stat_type,
+    test_statistic = as.numeric(contr_df[[stat_col]]),
+    p_value_tukey = as.numeric(contr_df$p.value),
+    significant_0_05 = !is.na(contr_df$p.value) & contr_df$p.value < 0.05
+  )
+}
+
+table_s2_exact <- bind_rows(
+  build_s2_contrasts(weight_pairs_site, "Total harvested seed mass (g plot^-1)", is_logistic = FALSE),
+  build_s2_contrasts(mortality_pairs_site, "Plug mortality (%)", is_logistic = TRUE),
+  build_s2_contrasts(produced_seed_pairs_site, "Seed-production success (%)", is_logistic = TRUE),
+  build_s2_contrasts(quality_pairs_site, "Filled-seed proportion (%)", is_logistic = TRUE),
+  build_s2_contrasts(
+    positive_weight_pairs,
+    "Conditional seed mass (g plug^-1; seed-producing plugs only)",
+    is_logistic = FALSE,
+    fitted_scale_label = "log(g plug^-1)"
+  )
+) |>
+  arrange(
+    factor(outcome, levels = c(
+      "Total harvested seed mass (g plot^-1)",
+      "Plug mortality (%)",
+      "Seed-production success (%)",
+      "Filled-seed proportion (%)",
+      "Conditional seed mass (g plug^-1; seed-producing plugs only)"
+    )),
+    site,
+    factor(contrast, levels = c("N - F", "N - P", "F - P"))
+  )
+
+table_s2_pub <- table_s2_exact |>
+  mutate(
+    Fitted_Contrast_95CI = paste0(
+      formatC(fitted_contrast_estimate, format = "f", digits = 2), " (",
+      formatC(fitted_lower_95ci, format = "f", digits = 2), " to ",
+      formatC(fitted_upper_95ci, format = "f", digits = 2), ")"
+    ),
+    Odds_Ratio_95CI = if_else(
+      is.na(odds_ratio),
+      "—",
+      paste0(
+        formatC(odds_ratio, format = "f", digits = 2), " (",
+        formatC(or_lower_95ci, format = "f", digits = 2), " to ",
+        formatC(or_upper_95ci, format = "f", digits = 2), ")"
+      )
+    ),
+    Test_Statistic = if_else(
+      test_statistic_type == "t",
+      paste0("t(", round(df), ") = ", formatC(test_statistic, format = "f", digits = 2)),
+      paste0("z = ", formatC(test_statistic, format = "f", digits = 2))
+    ),
+    Tukey_P_Value = format_p_cell(p_value_tukey)
+  ) |>
+  select(
+    Outcome = outcome,
+    Site = site,
+    Contrast = contrast,
+    Fitted_Contrast_95CI,
+    Odds_Ratio_95CI,
+    Test_Statistic,
+    Tukey_P_Value
+  )
+
+write_table(table_s2_exact, "Table_S2_Exact_Tukey_Contrasts_OR_95CI.csv")
+write_table(table_s2_pub, "Table_S2_Publication.csv")
+
+# ---- TABLE S3: Global treatment & treatment x site nested model tests ----
+extract_lm_nested <- function(aov_obj, m_red, m_full, outcome_label, effect_label, comp_label) {
+  df <- as.data.frame(aov_obj)
+  tibble(
+    outcome = outcome_label,
+    effect_tested = effect_label,
+    model_comparison = comp_label,
+    blocking_random_structure = "Fixed site:block",
+    n_observations = stats::nobs(m_full),
+    test_method = "F-test",
+    df_num = as.numeric(df$Df[2]),
+    df_den = as.numeric(df$Res.Df[2]),
+    statistic = as.numeric(df$F[2]),
+    p_value = as.numeric(df$`Pr(>F)`[2]),
+    aic_reduced = AIC(m_red),
+    aic_full = AIC(m_full),
+    loglik_reduced = as.numeric(logLik(m_red)),
+    loglik_full = as.numeric(logLik(m_full)),
+    significant_0_05 = !is.na(df$`Pr(>F)`[2]) && df$`Pr(>F)`[2] < 0.05
+  )
+}
+
+extract_glmm_nested <- function(lrt_obj, m_red, m_full, outcome_label, effect_label, comp_label,
+                                blocking_structure = "(1 | site_block) + (1 | plot_id)") {
+  df <- as.data.frame(lrt_obj)
+  tibble(
+    outcome = outcome_label,
+    effect_tested = effect_label,
+    model_comparison = comp_label,
+    blocking_random_structure = blocking_structure,
+    n_observations = stats::nobs(m_full),
+    test_method = "Likelihood-ratio test",
+    df_num = as.numeric(df$`Chi Df`[2]),
+    df_den = NA_real_,
+    statistic = as.numeric(df$Chisq[2]),
+    p_value = as.numeric(df$`Pr(>Chisq)`[2]),
+    aic_reduced = as.numeric(df$AIC[1]),
+    aic_full = as.numeric(df$AIC[2]),
+    loglik_reduced = as.numeric(df$logLik[1]),
+    loglik_full = as.numeric(df$logLik[2]),
+    significant_0_05 = !is.na(df$`Pr(>Chisq)`[2]) && df$`Pr(>Chisq)`[2] < 0.05
+  )
+}
+
+table_s3_exact <- bind_rows(
+  extract_lm_nested(weight_treatment_test, weight_model_site_only, weight_model_additive,
+                    "Total harvested seed mass (g plot^-1)", "Global treatment", "Site-only vs. Additive"),
+  extract_lm_nested(weight_interaction_test, weight_model_additive, weight_model_interaction,
+                    "Total harvested seed mass (g plot^-1)", "Treatment × site interaction", "Additive vs. Interaction"),
+  extract_glmm_nested(mortality_treatment_test, mortality_model_site_only, mortality_model_additive,
+                      "Plug mortality (%)", "Global treatment", "Site-only vs. Additive"),
+  extract_glmm_nested(mortality_interaction_test, mortality_model_additive, mortality_model_interaction,
+                      "Plug mortality (%)", "Treatment × site interaction", "Additive vs. Interaction"),
+  extract_glmm_nested(produced_seed_treatment_test, produced_seed_model_site_only, produced_seed_model_additive,
+                      "Seed-production success (%)", "Global treatment", "Site-only vs. Additive"),
+  extract_glmm_nested(produced_seed_interaction_test, produced_seed_model_additive, produced_seed_model_interaction,
+                      "Seed-production success (%)", "Treatment × site interaction", "Additive vs. Interaction"),
+  extract_glmm_nested(quality_treatment_test, quality_model_site_only, quality_model_additive,
+                      "Filled-seed proportion (%)", "Global treatment", "Site-only vs. Additive"),
+  extract_glmm_nested(quality_interaction_test, quality_model_additive, quality_model_interaction,
+                      "Filled-seed proportion (%)", "Treatment × site interaction", "Additive vs. Interaction"),
+  extract_glmm_nested(
+    positive_weight_interaction_test,
+    positive_weight_model_additive,
+    positive_weight_model_interaction,
+    "Conditional seed mass (g plug^-1; seed-producing plugs only)",
+    "Treatment × site interaction",
+    "Additive vs. Interaction",
+    blocking_structure = "Fixed site:block + (1 | plot_id)"
+  )
+)
+
+table_s3_pub <- table_s3_exact |>
+  mutate(
+    Test_Statistic = if_else(
+      test_method == "F-test",
+      paste0("F(", as.integer(df_num), ", ", as.integer(df_den), ") = ",
+             formatC(statistic, format = "f", digits = 2)),
+      paste0("χ²(", as.integer(df_num), ") = ",
+             formatC(statistic, format = "f", digits = 2))
+    ),
+    P_Value = format_p_cell(p_value)
+  ) |>
+  select(
+    Outcome = outcome,
+    Effect_Tested = effect_tested,
+    Model_Comparison = model_comparison,
+    Test_Statistic,
+    P_Value
+  )
+
+write_table(table_s3_exact, "Table_S3_Exact_Nested_Model_Tests.csv")
+write_table(table_s3_pub, "Table_S3_Publication.csv")
+
+# ========================================================================
+# PUBLICATION & SUPPLEMENTAL FIGURES
+# ========================================================================
 
 weight_interaction_p <- weight_interaction_test$`Pr(>F)`[2]
 mortality_interaction_p <- mortality_interaction_test$`Pr(>Chisq)`[2]
@@ -831,7 +1248,7 @@ theme_manuscript <- function() {
     )
 }
 
-# ---- MANUSCRIPT FIGURE 2 (DATA FIGURE 1): Total seed weight ----
+# ---- FIGURE 2: Total harvested seed mass (shared y-axis) ----
 weight_letter_pos <- weight_model_dat |>
   group_by(site, treatment) |>
   summarise(y = max(total_weight_g, na.rm = TRUE), .groups = "drop") |>
@@ -861,14 +1278,14 @@ fig_weight <- ggplot(weight_model_dat, aes(x = treatment, y = total_weight_g, fi
       format_p(weight_interaction_p)
     )),
     x = "Treatment",
-    y = "Total harvested seed weight per plot (g)"
+    y = "Total harvested seed mass per plot (g)"
   ) +
   theme_manuscript()
 
 print(fig_weight)
-save_plot("Figure_1_Total_Seed_Weight.png", fig_weight, width = 8.5, height = 5.2)
+save_plot("Figure_2_Total_Seed_Mass.png", fig_weight, width = 8.5, height = 5.2)
 
-# ---- MANUSCRIPT FIGURE 3 (DATA FIGURE 2): Mortality ----
+# ---- FIGURE 3: Plug mortality ----
 mortality_max_pts <- plot_dat |>
   group_by(site, treatment) |>
   summarise(max_pt = max(mortality_rate, na.rm = TRUE), .groups = "drop")
@@ -919,9 +1336,88 @@ fig_mortality <- ggplot(mortality_plot_dat, aes(x = treatment, y = mean_mortalit
   theme_manuscript()
 
 print(fig_mortality)
-save_plot("Figure_2_Mortality.png", fig_mortality, width = 8.5, height = 5.2)
+save_plot("Figure_3_Plug_Mortality.png", fig_mortality, width = 8.5, height = 5.2)
 
-# ---- SUPPLEMENT FIGURE: Probability of producing seed ----
+# ---- FIGURE S2: Site × treatment interaction in seed mass ----
+weight_interaction_summary <- weight_model_dat |>
+  group_by(site, treatment) |>
+  summarise(mean_weight = mean(total_weight_g), se_weight = sd(total_weight_g) / sqrt(n()), .groups = "drop") |>
+  left_join(weight_letters, by = c("site", "treatment"))
+
+pd_dodge <- position_dodge(width = 0.18)
+
+fig_interaction <- ggplot(
+  weight_interaction_summary,
+  aes(x = treatment, y = mean_weight, group = site, shape = site, linetype = site)
+) +
+  geom_line(position = pd_dodge, linewidth = 0.8) +
+  geom_point(position = pd_dodge, size = 3.2) +
+  geom_errorbar(
+    aes(ymin = pmax(mean_weight - se_weight, 0), ymax = mean_weight + se_weight),
+    position = pd_dodge,
+    width = 0.08
+  ) +
+  geom_text(
+    aes(y = mean_weight + se_weight + 3.5, label = display_letter),
+    position = pd_dodge,
+    fontface = "bold",
+    size = 4.5,
+    show.legend = FALSE
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0.03, 0.16))) +
+  labs(
+    title = NULL,
+    subtitle = wrap_sub(paste0(
+      "Mean total harvested seed mass per plot ± SE; letters compare treatments within site (α = 0.05); treatment × site ",
+      format_p(weight_interaction_p)
+    )),
+    x = "Treatment",
+    y = "Total harvested seed mass per plot (g)",
+    shape = "Site",
+    linetype = "Site"
+  ) +
+  theme_manuscript() +
+  theme(legend.position = "top")
+
+print(fig_interaction)
+save_plot("Figure_S2_Seed_Mass_Interaction.png", fig_interaction, width = 8.5, height = 5.2)
+
+# ---- FIGURE S3: Seed mass among seed-producing plugs (shared y-axis) ----
+positive_weight_letter_pos <- positive_dat |>
+  group_by(site, treatment) |>
+  summarise(y = max(weight_g, na.rm = TRUE), .groups = "drop") |>
+  left_join(positive_weight_letters, by = c("site", "treatment")) |>
+  mutate(
+    global_max = max(y, na.rm = TRUE),
+    y = y + pmax(global_max * 0.06, 0.5)
+  )
+
+fig_positive_weight <- positive_dat |>
+  ggplot(aes(x = treatment, y = weight_g, fill = treatment)) +
+  geom_boxplot(width = 0.55, alpha = 0.70, outlier.shape = NA) +
+  geom_jitter(width = 0.12, alpha = 0.70, size = 2, shape = 21, color = "black") +
+  geom_text(
+    data = positive_weight_letter_pos,
+    aes(x = treatment, y = y, label = display_letter),
+    inherit.aes = FALSE,
+    fontface = "bold",
+    size = 5
+  ) +
+  facet_wrap(~ site, nrow = 1) +
+  scale_fill_manual(values = trt_palette) +
+  scale_y_continuous(expand = expansion(mult = c(0.03, 0.14))) +
+  labs(
+    title = NULL,
+    subtitle = wrap_sub("Letters indicate Tukey-adjusted differences within site (α = 0.05); nonreproductive plugs excluded"),
+    x = "Treatment",
+    y = "Harvested seed mass per plug (g)"
+  ) +
+  theme_manuscript()
+
+print(fig_positive_weight)
+save_plot("Figure_S3_Seed_Mass_Producing_Plugs.png", fig_positive_weight, width = 8.5, height = 5.2)
+
+# ---- FIGURE S4: Seed-production success ----
 produced_seed_max_pts <- plot_dat |>
   group_by(site, treatment) |>
   summarise(max_pt = max(produced_seed_rate, na.rm = TRUE), .groups = "drop")
@@ -975,9 +1471,9 @@ fig_produced_seed <- ggplot(
   theme_manuscript()
 
 print(fig_produced_seed)
-save_plot("Supplement_Figure_Seed_Production_Success.png", fig_produced_seed, width = 8.5, height = 5.2)
+save_plot("Figure_S4_Seed_Production_Success.png", fig_produced_seed, width = 8.5, height = 5.2)
 
-# ---- MANUSCRIPT FIGURE 4 (DATA FIGURE 3): Filled-seed proportion ----
+# ---- FIGURE S5: Filled-seed proportion ----
 quality_max_pts <- plot_dat |>
   filter(!is.na(pooled_filled_proportion)) |>
   group_by(site, treatment) |>
@@ -1029,90 +1525,9 @@ fig_filled <- ggplot(quality_plot_dat, aes(x = treatment, y = mean_filled, fill 
   theme_manuscript()
 
 print(fig_filled)
-save_plot("Figure_3_Filled_Seed_Proportion.png", fig_filled, width = 8.5, height = 5.2)
+save_plot("Figure_S5_Filled_Seed_Proportion.png", fig_filled, width = 8.5, height = 5.2)
 
-# ---- SUPPLEMENT FIGURE 1: Weight among reproductive plants ----
-positive_weight_letter_pos <- positive_dat |>
-  group_by(site, treatment) |>
-  summarise(y = max(weight_g, na.rm = TRUE), .groups = "drop") |>
-  left_join(positive_weight_letters, by = c("site", "treatment")) |>
-  group_by(site) |>
-  mutate(
-    panel_max = max(y, na.rm = TRUE),
-    y = y + pmax(panel_max * 0.08, 0.5)
-  ) |>
-  ungroup()
-
-fig_positive_weight <- positive_dat |>
-  ggplot(aes(x = treatment, y = weight_g, fill = treatment)) +
-  geom_boxplot(width = 0.55, alpha = 0.70, outlier.shape = NA) +
-  geom_jitter(width = 0.12, alpha = 0.70, size = 2, shape = 21, color = "black") +
-  geom_text(
-    data = positive_weight_letter_pos,
-    aes(x = treatment, y = y, label = display_letter),
-    inherit.aes = FALSE,
-    fontface = "bold",
-    size = 5
-  ) +
-  facet_wrap(~ site, nrow = 1, scales = "free_y") +
-  scale_fill_manual(values = trt_palette) +
-  scale_y_continuous(expand = expansion(mult = c(0.03, 0.16))) +
-  labs(
-    title = NULL,
-    subtitle = wrap_sub("Letters indicate Tukey-adjusted differences within site (α = 0.05); nonreproductive plugs excluded"),
-    x = "Treatment",
-    y = "Harvested seed mass per plug (g)"
-  ) +
-  theme_manuscript()
-
-print(fig_positive_weight)
-save_plot("Supplement_Figure_1_Weight_Among_Producers.png", fig_positive_weight, width = 8.5, height = 5.2)
-
-# ---- SUPPLEMENT FIGURE 2: Site x treatment interaction ----
-weight_interaction_summary <- weight_model_dat |>
-  group_by(site, treatment) |>
-  summarise(mean_weight = mean(total_weight_g), se_weight = sd(total_weight_g) / sqrt(n()), .groups = "drop") |>
-  left_join(weight_letters, by = c("site", "treatment"))
-
-pd_dodge <- position_dodge(width = 0.18)
-
-fig_interaction <- ggplot(
-  weight_interaction_summary,
-  aes(x = treatment, y = mean_weight, group = site, shape = site, linetype = site)
-) +
-  geom_line(position = pd_dodge, linewidth = 0.8) +
-  geom_point(position = pd_dodge, size = 3.2) +
-  geom_errorbar(
-    aes(ymin = pmax(mean_weight - se_weight, 0), ymax = mean_weight + se_weight),
-    position = pd_dodge,
-    width = 0.08
-  ) +
-  geom_text(
-    aes(y = mean_weight + se_weight + 3.5, label = display_letter),
-    position = pd_dodge,
-    fontface = "bold",
-    size = 4.5,
-    show.legend = FALSE
-  ) +
-  scale_y_continuous(expand = expansion(mult = c(0.03, 0.16))) +
-  labs(
-    title = NULL,
-    subtitle = wrap_sub(paste0(
-      "Mean total harvested seed weight per plot ± SE; letters compare treatments within site (α = 0.05); treatment × site ",
-      format_p(weight_interaction_p)
-    )),
-    x = "Treatment",
-    y = "Seed weight per plot (g)",
-    shape = "Site",
-    linetype = "Site"
-  ) +
-  theme_manuscript() +
-  theme(legend.position = "top")
-
-print(fig_interaction)
-save_plot("Supplement_Figure_2_Site_Treatment_Interaction.png", fig_interaction, width = 8.5, height = 5.2)
-
-# ---- QUANTITY vs FILL CORRELATION ----
+# ---- FIGURE S6: Seed mass vs. filled-seed proportion ----
 cor_dat <- seed_dat |>
   filter(!is.na(weight_g), !is.na(filled_proportion))
 weight_quality_cor <- cor.test(cor_dat$weight_g, cor_dat$filled_proportion,
@@ -1129,7 +1544,6 @@ write_table(correlation_results, "23_weight_vs_filled_seed_correlation.csv")
 fig_quality_weight <- cor_dat |>
   ggplot(aes(x = weight_g, y = filled_proportion, shape = site)) +
   geom_point(alpha = 0.65, size = 2.2) +
-  geom_smooth(method = "lm", se = TRUE, color = "black") +
   facet_wrap(~ treatment) +
   scale_y_continuous(labels = percent_format()) +
   labs(
@@ -1143,7 +1557,7 @@ fig_quality_weight <- cor_dat |>
   theme(legend.position = "top")
 
 print(fig_quality_weight)
-save_plot("Supplement_Figure_3_Weight_vs_Filled_Seed.png", fig_quality_weight, width = 9, height = 5.2)
+save_plot("Figure_S6_Seed_Mass_vs_Seed_Filling.png", fig_quality_weight, width = 9, height = 5.2)
 
 # ---- ESTIMATED FILLED-SEED MASS (DESCRIPTIVE PROXY, NOT VIABILITY) ----
 dat <- dat |>
@@ -1165,22 +1579,16 @@ estimated_filled_summary <- dat |>
   )
 write_table(estimated_filled_summary, "24_estimated_filled_seed_mass.csv")
 
-# ---- COMBINED FIGURE (STACKED VERTICALLY FOR 2-FACET PANELS) ----
-combined_figure <- (fig_weight / fig_mortality / fig_filled) +
-  plot_annotation(tag_levels = "A")
-save_plot("Figure_4_Combined_Performance.png", combined_figure, width = 8.5, height = 13.5)
-
-# Confirm all manuscript/supplementary figure exports, and create a searchable
-# manifest BEFORE any later Excel/model exports can fail.
+# ---- CONFIRM ALL R-GENERATED FIGURES ----
+# Note: Figure 1 and Figure S1 are external diagrams/photographs not generated by R.
 expected_figures <- c(
-  "Figure_1_Total_Seed_Weight.png",
-  "Figure_2_Mortality.png",
-  "Figure_3_Filled_Seed_Proportion.png",
-  "Figure_4_Combined_Performance.png",
-  "Supplement_Figure_Seed_Production_Success.png",
-  "Supplement_Figure_1_Weight_Among_Producers.png",
-  "Supplement_Figure_2_Site_Treatment_Interaction.png",
-  "Supplement_Figure_3_Weight_vs_Filled_Seed.png"
+  "Figure_2_Total_Seed_Mass.png",
+  "Figure_3_Plug_Mortality.png",
+  "Figure_S2_Seed_Mass_Interaction.png",
+  "Figure_S3_Seed_Mass_Producing_Plugs.png",
+  "Figure_S4_Seed_Production_Success.png",
+  "Figure_S5_Filled_Seed_Proportion.png",
+  "Figure_S6_Seed_Mass_vs_Seed_Filling.png"
 )
 figure_manifest <- tibble(
   figure = expected_figures,
@@ -1194,7 +1602,7 @@ if (!all(figure_manifest$exists & !is.na(figure_manifest$size_bytes) &
   stop("Some figures failed to save. See: ", file.path(tables_dir, "99_figure_manifest.csv"))
 }
 message("SUCCESS: All ", nrow(figure_manifest),
-        " manuscript/supplementary figures saved to: ", figures_dir)
+        " R-generated manuscript/supplemental figures saved to: ", figures_dir)
 
 # ---- SAVE MODELS ----
 saveRDS(mortality_model_interaction, file.path(models_dir, "mortality_model.rds"))
@@ -1205,6 +1613,12 @@ saveRDS(positive_weight_model_interaction, file.path(models_dir, "positive_weigh
 
 # ---- CONSOLIDATED EXCEL ----
 results_excel <- list(
+  Table_S1_Publication = table_s1_pub,
+  Table_S1_Exact = table_s1_exact,
+  Table_S2_Publication = table_s2_pub,
+  Table_S2_Exact = table_s2_exact,
+  Table_S3_Publication = table_s3_pub,
+  Table_S3_Exact = table_s3_exact,
   Validation = validation,
   Data_Issues = data_issues,
   Design = design_check,
@@ -1213,28 +1627,32 @@ results_excel <- list(
   Initial_Overdispersion = initial_dispersion,
   GLMM_Fit_Status = secondary_model_status,
   Positive_Mass_Fit_Status = positive_weight_fit_status,
+  Positive_Mass_Sensitivity = positive_weight_sensitivity_summary,
+  Positive_Mass_Sens_Contrasts = positive_weight_sensitivity_contrasts,
   DHARMa_Alerts = residual_alerts,
   Mortality_DHARMa = mortality_diagnostics,
   Seed_Success_DHARMa = produced_seed_diagnostics,
   Seed_Fill_DHARMa = quality_diagnostics,
   Positive_Mass_DHARMa = positive_weight_diagnostics,
+  Mortality_Treatment_LRT = as.data.frame(mortality_treatment_test),
   Mortality_Interaction_LRT = as.data.frame(mortality_interaction_test),
+  Seed_Success_Treatment_LRT = as.data.frame(produced_seed_treatment_test),
   Seed_Success_Interaction_LRT = as.data.frame(produced_seed_interaction_test),
+  Seed_Fill_Treatment_LRT = as.data.frame(quality_treatment_test),
   Seed_Fill_Interaction_LRT = as.data.frame(quality_interaction_test),
+  Seed_Mass_Treatment_F = as.data.frame(weight_treatment_test),
   Seed_Mass_Interaction_F = as.data.frame(weight_interaction_test),
+  Conditional_Mass_Interaction_LRT = as.data.frame(positive_weight_interaction_test),
   Treatment_Summary = plant_treatment_summary,
   Site_Treatment_Summary = site_treatment_summary,
   Plot_Data = plot_dat,
   Plot_Summary = plot_summary,
   Mortality_EMM_Site = as.data.frame(mortality_emm_site),
   Mortality_Pairs_Site = as.data.frame(mortality_pairs_site),
-  Mortality_Diagnostics = mortality_diagnostics,
-  Mortality_Treatment_Test = as.data.frame(mortality_treatment_test),
   Produced_Seed_EMM_Site = as.data.frame(produced_seed_emm_site),
   Produced_Seed_Pairs_Site = as.data.frame(produced_seed_pairs_site),
   Filled_EMM_Site = as.data.frame(quality_emm_site),
   Filled_Pairs_Site = as.data.frame(quality_pairs_site),
-  Filled_Diagnostics = quality_diagnostics,
   Weight_EMM_Site = as.data.frame(weight_emm_site),
   Weight_Pairs_Site = as.data.frame(weight_pairs_site),
   Positive_Weight_EMM = as.data.frame(positive_weight_emm),
@@ -1258,7 +1676,7 @@ cat("Surviving plugs: ", sum(dat$survived), "\n")
 cat("Mortality: ", sum(dat$mortality), "\n")
 cat("Plugs recorded as producing seed: ", sum(dat$produced_seed), "\n")
 cat("Surviving plugs that did not produce seed: ", sum(dat$survived == 1 & dat$produced_seed == 0), "\n")
-cat("Seed-producing plugs missing seed mass: ", sum(dat$produced_seed == 1 & is.na(weight_g)), "\n")
+cat("Seed-producing plugs missing seed mass: ", sum(dat$produced_seed == 1 & is.na(dat$weight_g)), "\n")
 # Snapshot the fitted random-effects variance components for interpretation.
 capture.output(VarCorr(mortality_model_interaction),
                file = file.path(models_dir, "mortality_random_variances.txt"))

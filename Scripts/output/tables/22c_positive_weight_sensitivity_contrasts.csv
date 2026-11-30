@@ -1,0 +1,13 @@
+﻿"model","site","contrast","estimate","SE","p_value_tukey"
+"Mixed model: glmmTMB with (1 | plot_id)","Panhandle","N - F",-0.19419373871927884,0.3566932893277047,0.8493254862841142
+"Mixed model: glmmTMB with (1 | plot_id)","Panhandle","N - P",0.5148151599384808,0.43282653847480573,0.4594646759427923
+"Mixed model: glmmTMB with (1 | plot_id)","Panhandle","F - P",0.7090088986577596,0.4181957943900262,0.20691403781707773
+"Mixed model: glmmTMB with (1 | plot_id)","Peninsula","N - F",1.101677273807175,0.2750916014849038,1.8339400909883619e-4
+"Mixed model: glmmTMB with (1 | plot_id)","Peninsula","N - P",1.0285549308289144,0.519745434314884,0.11739882435983162
+"Mixed model: glmmTMB with (1 | plot_id)","Peninsula","F - P",-0.0731223429782606,0.5322172327539166,0.9896471976029229
+"Simpler fixed-block LM without (1 | plot_id)","Panhandle","N - F",-0.19419373881337584,0.3768042170106069,0.8639860171466167
+"Simpler fixed-block LM without (1 | plot_id)","Panhandle","N - P",0.5148151639634463,0.4572299784706171,0.49977440782902693
+"Simpler fixed-block LM without (1 | plot_id)","Panhandle","F - P",0.7090089027768222,0.44177433013531675,0.24699631962826585
+"Simpler fixed-block LM without (1 | plot_id)","Peninsula","N - F",1.1016772812791364,0.2906016975739863,6.509122125770705e-4
+"Simpler fixed-block LM without (1 | plot_id)","Peninsula","N - P",1.0285549119540986,0.5490494985440028,0.15031316422216845
+"Simpler fixed-block LM without (1 | plot_id)","Peninsula","F - P",-0.07312236932503761,0.5622244765363941,0.9907183890291986

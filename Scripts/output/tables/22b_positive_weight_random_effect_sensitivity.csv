@@ -1,0 +1,3 @@
+﻿"model","n_producing_plugs","plot_random_variance","plot_random_sd","interaction_test_type","df_num","df_den","interaction_statistic","interaction_p_value","aic_interaction","loglik_interaction"
+"Mixed model: glmmTMB with (1 | plot_id)",154,1.512698332971199e-9,3.889342274692726e-5,"Likelihood-ratio test (chi-sq)",2,,8.102100675214501,0.01740408487109928,532.5519253511598,-248.27596267557988
+"Simpler fixed-block LM without (1 | plot_id)",154,0,0,"F-test",2,138,3.7273522225011346,0.026511889404168144,530.5519253058912,-248.2759626529456

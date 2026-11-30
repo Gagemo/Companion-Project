@@ -1,0 +1,10 @@
+figure,title,filename,generated_by_script,absolute_path,exists,size_bytes
+Figure 1,Experimental field layout,,FALSE,,,
+Figure 2,Total harvested seed mass,Figure_2_Total_Seed_Mass.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_2_Total_Seed_Mass.png,TRUE,96729
+Figure 3,Plug mortality,Figure_3_Plug_Mortality.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_3_Plug_Mortality.png,TRUE,109036
+Figure S1,Field establishment and plug preparation,,FALSE,,,
+Figure S2,Site × treatment interaction: seed mass,Figure_S2_Seed_Mass_Interaction.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_S2_Seed_Mass_Interaction.png,TRUE,125214
+Figure S3,Seed mass among seed-producing plugs,Figure_S3_Seed_Mass_Producing_Plugs.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_S3_Seed_Mass_Producing_Plugs.png,TRUE,143775
+Figure S4,Seed-production success,Figure_S4_Seed_Production_Success.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_S4_Seed_Production_Success.png,TRUE,124012
+Figure S5,Filled-seed proportion,Figure_S5_Filled_Seed_Proportion.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_S5_Filled_Seed_Proportion.png,TRUE,104339
+Figure S6,Seed mass vs. filled-seed proportion,Figure_S6_Seed_Mass_vs_Seed_Filling.png,TRUE,C:/Users/gagemo/Documents/GitHub/Companion Project/Scripts/output/figures/Figure_S6_Seed_Mass_vs_Seed_Filling.png,TRUE,160182

@@ -1,0 +1,5 @@
+response,effect,model_comparison,test,df_num,df_den,statistic,p_value,published_statistic,published_p,statistic_difference,p_difference,matches_recent_manuscript
+Seed mass,Treatment × site,Additive vs. interaction,F,2,20,9.131189666844648,0.0015225803713890913,9.1312,0.001523,-1.0333155351816004e-5,-4.196286109087524e-7,TRUE
+Mortality,Treatment × site,Additive vs. interaction,LRT chi-square,2,,6.370788965249233,0.041361926021111224,6.3708,0.04136,-1.1034750767358048e-5,1.9260211112231973e-6,TRUE
+Seed-production success,Treatment × site,Additive vs. interaction,LRT chi-square,2,,8.18002471803851,0.01673902667934918,8.18,0.01674,2.471803851022969e-5,-9.733206508197312e-7,TRUE
+Filled-seed proportion,Treatment × site,Additive vs. interaction,LRT chi-square,2,,1.700562644836964,0.4272947074580907,1.7006,0.4273,-3.735516303593478e-5,-5.292541909340809e-6,TRUE
